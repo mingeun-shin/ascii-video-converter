@@ -39,10 +39,15 @@ def calculate_grid_size(source_width, source_height, columns, cell_width, cell_h
     return columns, rows
 
 
+def sample_cells(image, columns, rows):
+    """Average an image down (or interpolate it up) to one pixel per character cell."""
+    height, width = image.shape[:2]
+    interpolation = cv2.INTER_AREA if columns < width or rows < height else cv2.INTER_LINEAR
+    return cv2.resize(image, (columns, rows), interpolation=interpolation)
+
+
 def frame_to_ascii(frame, columns, rows, chars=ASCII_CHARS, invert=False):
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    interpolation = cv2.INTER_AREA if columns < gray.shape[1] or rows < gray.shape[0] else cv2.INTER_LINEAR
-    samples = cv2.resize(gray, (columns, rows), interpolation=interpolation)
+    samples = sample_cells(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), columns, rows)
     # Use a wide integer so long custom character ramps do not overflow.
     indices = samples.astype(np.uint64) * (len(chars) - 1) // 255
     if invert:
@@ -63,14 +68,26 @@ def build_atlas(font, cell_width, cell_height):
     return np.stack(tiles)
 
 
-def render_ascii(lines, atlas, foreground=(255, 255, 255), background=(0, 0, 0)):
-    """Tile cached glyphs into a BGR frame. Colors are given as RGB."""
+def render_ascii(lines, atlas, foreground=(255, 255, 255), background=(0, 0, 0), cell_colors=None):
+    """Tile cached glyphs into a BGR frame. Colors are given as RGB.
+
+    cell_colors, a rows x columns BGR image, colors each glyph and replaces foreground.
+    """
     codes = np.frombuffer("".join(lines).encode("ascii"), np.uint8).reshape(len(lines), -1)
     rows, columns = codes.shape
     cell_height, cell_width = atlas.shape[1:]
     mask = atlas[codes - 32].swapaxes(1, 2).reshape(rows * cell_height, columns * cell_width)
     # The MP4 encoder expects even dimensions. Padding uses the background color.
     mask = np.pad(mask, ((0, mask.shape[0] % 2), (0, mask.shape[1] % 2)))
+    if cell_colors is not None:
+        ink = cell_colors.repeat(cell_height, axis=0).repeat(cell_width, axis=1)
+        ink = np.pad(ink, ((0, mask.shape[0] - ink.shape[0]), (0, mask.shape[1] - ink.shape[1]), (0, 0)))
+        coverage = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        paper = np.full_like(ink, background[::-1])
+        return cv2.add(
+            cv2.multiply(ink, coverage, scale=1 / 255),
+            cv2.multiply(paper, 255 - coverage, scale=1 / 255),
+        )
     # One lookup table maps glyph coverage (0..255) to the blended color.
     alpha = np.arange(256, dtype=np.uint32)[:, None]
     ink = np.array(foreground[::-1], np.uint32)
@@ -145,7 +162,7 @@ def check_constant_frame_rate(input_path, fps):
 
 def convert_video(
     input_path, output_path, columns, font_path=None,
-    chars=ASCII_CHARS, invert=False, foreground="white", background="black",
+    chars=ASCII_CHARS, invert=False, foreground="white", background="black", color=False,
 ):
     input_path = Path(input_path).expanduser()
     output_path = Path(output_path).expanduser()
@@ -166,12 +183,12 @@ def convert_video(
     colors = {}
     for option, value in (("--foreground", foreground), ("--background", background)):
         try:
-            color = ImageColor.getrgb(value)
+            rgb = ImageColor.getrgb(value)
         except ValueError as exc:
             raise ValueError(f"{option} must be an RGB color name or hex value") from exc
-        if len(color) != 3:
+        if len(rgb) != 3:
             raise ValueError(f"{option} must be an RGB color name or hex value")
-        colors[option] = color
+        colors[option] = rgb
 
     font = load_font(font_path)
     cell_width = math.ceil(font.getlength("M"))
@@ -227,6 +244,7 @@ def convert_video(
             lines = frame_to_ascii(frame, columns, rows, chars, invert)
             output_frame = render_ascii(
                 lines, atlas, colors["--foreground"], colors["--background"],
+                sample_cells(frame, columns, rows) if color else None,
             )
             writer.write(output_frame)
             processed += 1
@@ -269,7 +287,9 @@ def main():
     parser.add_argument("--font", type=Path, help="path to a monospace .ttf or .ttc font")
     parser.add_argument("--chars", default=ASCII_CHARS, help="brightness characters, darkest to brightest")
     parser.add_argument("--invert", action="store_true", help="map bright areas to sparse characters")
-    parser.add_argument("--foreground", default="white", help="ASCII text color (name or hex)")
+    text_color = parser.add_mutually_exclusive_group()
+    text_color.add_argument("--foreground", default="white", help="ASCII text color (name or hex)")
+    text_color.add_argument("--color", action="store_true", help="color each character from the source video")
     parser.add_argument("--background", default="black", help="background color (name or hex)")
     args = parser.parse_args()
     output = args.output or args.input.with_name(f"{args.input.stem}_ascii.mp4")
@@ -277,7 +297,7 @@ def main():
         convert_video(
             args.input, output, args.width, args.font,
             chars=args.chars, invert=args.invert,
-            foreground=args.foreground, background=args.background,
+            foreground=args.foreground, background=args.background, color=args.color,
         )
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(1, f"Error: {exc}\n")

@@ -13,3 +13,5 @@ Each conversion runs in a separate Python process so peak resident memory is mea
 The measured baseline for this project is in [baseline.json](baseline.json). Generated videos are kept locally.
 
 Caching glyphs and tiling them, instead of drawing text with Pillow on every frame, reduced the 12-case total on the baseline machine from 19.7s to 7.6s (rendering alone from 11.7s to 0.6s).
+
+Pass `--color` to benchmark source-colored output. On the baseline machine the 12-case total in that mode was 15.9s, against 7.6s for monochrome.

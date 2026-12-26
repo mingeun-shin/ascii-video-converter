@@ -60,7 +60,7 @@ def generate_source(path, size, fps, duration):
     )
 
 
-def measure(input_path, output_path, columns):
+def measure(input_path, output_path, columns, color=False):
     elapsed = {name: 0.0 for name in ("preflight", "decode", "ascii", "render", "encode", "mux")}
     original_capture = cv2.VideoCapture
     original_writer = cv2.VideoWriter
@@ -110,7 +110,7 @@ def measure(input_path, output_path, columns):
         patch.object(main, "mux_audio", timed("mux", original_mux)),
     ):
         start = time.perf_counter()
-        main.convert_video(input_path, output_path, columns)
+        main.convert_video(input_path, output_path, columns, color=color)
         total = time.perf_counter() - start
 
     input_duration, input_frames, input_audio = probe(input_path)
@@ -144,13 +144,14 @@ def main_cli():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, help="directory for generated media and results")
     parser.add_argument("--duration", type=float, default=2.0, help="source seconds (default: 2)")
+    parser.add_argument("--color", action="store_true", help="benchmark source-colored output")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--input", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--output", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--width", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        print(json.dumps(measure(args.input, args.output, args.width)))
+        print(json.dumps(measure(args.input, args.output, args.width, args.color)))
         return
     if args.duration <= 0:
         parser.error("--duration must be positive")
@@ -169,6 +170,7 @@ def main_cli():
                     [
                         sys.executable, str(Path(__file__).resolve()), "--worker",
                         "--input", str(source), "--output", str(output), "--width", str(columns),
+                        *(["--color"] if args.color else []),
                     ],
                     capture_output=True, text=True, check=True,
                 )
@@ -183,6 +185,7 @@ def main_cli():
     report = {
         "environment": {"platform": platform.platform(), "python": platform.python_version(), "opencv": cv2.__version__},
         "duration_requested_s": args.duration,
+        "color": args.color,
         "cases": results,
     }
     (directory / "results.json").write_text(json.dumps(report, indent=2) + "\n")

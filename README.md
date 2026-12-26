@@ -28,6 +28,12 @@ Customize the character grid and its two colors:
 python main.py input.mov --output output.mp4 --width 80 --chars ' .oO@' --invert --foreground '#00ff99' --background '#101820'
 ```
 
+Add `--color` to give each character the average color of the part of the source it covers. Brightness still picks the character, so dark areas stay dim. It works with `--background`, `--chars`, and `--invert`, but not with `--foreground`.
+
+```bash
+python main.py input.mov --output output.mp4 --color
+```
+
 `--chars` takes at least two printable ASCII characters, ordered from darkest to brightest. `--invert` reverses the brightness mapping. Foreground and background accept RGB color names or hex values. Defaults remain 120 columns, `" .:-=+*#%@"`, white text, and a black background.
 
 The converter checks frame timestamps and accepts constant-frame-rate sources. It uses a bundled FFmpeg binary to add the first audio track, if present; audio is copied when MP4 supports its codec and otherwise converted to AAC. MP4/MOV video decoding still depends on the codecs available to OpenCV on your machine.

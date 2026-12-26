@@ -296,6 +296,37 @@ class PipelineTests(unittest.TestCase):
         self.assertGreater(rows_with_ink.min(), height // 2)
         self.assertEqual((alone.shape[0] % 2, alone.shape[1] % 2), (0, 0))
 
+    def test_color_mode_takes_each_glyph_color_from_its_cell(self):
+        font = main.load_font()
+        width = math.ceil(font.getlength("M"))
+        atlas = main.build_atlas(font, width, sum(font.getmetrics()))
+        cells = np.array([[[255, 0, 0], [0, 0, 255]]], dtype=np.uint8)  # BGR: blue, red
+        image = main.render_ascii(["@@"], atlas, background=(0, 255, 0), cell_colors=cells)
+        left, right = image[:, :width].reshape(-1, 3), image[:, width:2 * width].reshape(-1, 3)
+        self.assertGreater(left[:, 0].max(), 200)
+        self.assertEqual(left[:, 2].max(), 0)
+        self.assertGreater(right[:, 2].max(), 200)
+        self.assertEqual(right[:, 0].max(), 0)
+        np.testing.assert_array_equal(image[0, 0], [0, 255, 0])
+
+    def test_color_video_through_cli(self):
+        source = self.directory / "red.mp4"
+        output = self.directory / "red_ascii.mp4"
+        run_ffmpeg("-y", "-f", "lavfi", "-i", "color=red:size=160x90:rate=30:duration=1", "-c:v", "mpeg4", source)
+        command = [sys.executable, str(Path(main.__file__)), str(source), "--output", str(output), "--color"]
+        rejected = subprocess.run([*command, "--foreground", "white"], capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertFalse(output.exists())
+        subprocess.run(command, capture_output=True, text=True, check=True)
+        capture = cv2.VideoCapture(str(output))
+        try:
+            ok, frame = capture.read()
+        finally:
+            capture.release()
+        self.assertTrue(ok)
+        blue, green, red = frame.reshape(-1, 3).mean(axis=0)
+        self.assertGreater(red, 3 * max(blue, green, 1))
+
     def test_custom_colors_and_width_through_cli(self):
         output = self.directory / "custom.mp4"
         subprocess.run(
