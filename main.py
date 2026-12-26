@@ -47,19 +47,36 @@ def frame_to_ascii(frame, columns, rows, chars=ASCII_CHARS, invert=False):
     indices = samples.astype(np.uint64) * (len(chars) - 1) // 255
     if invert:
         indices = len(chars) - 1 - indices
-    characters = np.asarray(list(chars))
-    return ["".join(characters[row]) for row in indices]
+    characters = np.frombuffer(chars.encode("ascii"), np.uint8)
+    return [row.tobytes().decode("ascii") for row in characters[indices]]
 
 
-def render_ascii(lines, font, cell_width, cell_height, foreground="white", background="black"):
-    width = len(lines[0]) * cell_width
-    height = len(lines) * cell_height
+def build_atlas(font, cell_width, cell_height):
+    """Draw each printable ASCII character once, as a grayscale mask."""
+    tiles = []
+    for code in range(32, 127):
+        tile = Image.new("L", (cell_width, cell_height))
+        # "la" keeps one baseline; "lt" would move each glyph up to the top of the cell.
+        # shortcut: ink past the cell edge (about 1px) is clipped; overlap tiles if a font needs it.
+        ImageDraw.Draw(tile).text((0, 0), chr(code), font=font, fill=255, anchor="la")
+        tiles.append(np.asarray(tile))
+    return np.stack(tiles)
+
+
+def render_ascii(lines, atlas, foreground=(255, 255, 255), background=(0, 0, 0)):
+    """Tile cached glyphs into a BGR frame. Colors are given as RGB."""
+    codes = np.frombuffer("".join(lines).encode("ascii"), np.uint8).reshape(len(lines), -1)
+    rows, columns = codes.shape
+    cell_height, cell_width = atlas.shape[1:]
+    mask = atlas[codes - 32].swapaxes(1, 2).reshape(rows * cell_height, columns * cell_width)
     # The MP4 encoder expects even dimensions. Padding uses the background color.
-    image = Image.new("RGB", (width + width % 2, height + height % 2), background)
-    draw = ImageDraw.Draw(image)
-    for row_number, line in enumerate(lines):
-        draw.text((0, row_number * cell_height), line, font=font, fill=foreground, anchor="lt")
-    return image
+    mask = np.pad(mask, ((0, mask.shape[0] % 2), (0, mask.shape[1] % 2)))
+    # One lookup table maps glyph coverage (0..255) to the blended color.
+    alpha = np.arange(256, dtype=np.uint32)[:, None]
+    ink = np.array(foreground[::-1], np.uint32)
+    paper = np.array(background[::-1], np.uint32)
+    table = ((ink * alpha + paper * (255 - alpha) + 127) // 255).astype(np.uint8)
+    return cv2.LUT(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR), table[None])
 
 
 def mux_audio(silent_path, source_path, output_path):
@@ -202,16 +219,15 @@ def convert_video(
 
         print(f"Converting at {fps:.3f} fps, {columns} columns x {rows} rows")
         report_every = max(1, round(fps))
+        atlas = build_atlas(font, cell_width, cell_height)
         while True:
             ok, frame = capture.read()
             if not ok:
                 break
             lines = frame_to_ascii(frame, columns, rows, chars, invert)
-            image = render_ascii(
-                lines, font, cell_width, cell_height,
-                colors["--foreground"], colors["--background"],
+            output_frame = render_ascii(
+                lines, atlas, colors["--foreground"], colors["--background"],
             )
-            output_frame = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
             writer.write(output_frame)
             processed += 1
             if processed % report_every == 0:

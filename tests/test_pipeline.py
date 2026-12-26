@@ -284,6 +284,18 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(main.frame_to_ascii(frame, 2, 1, chars), [" @"])
         self.assertEqual(main.frame_to_ascii(frame, 2, 1, chars, invert=True), ["@ "])
 
+    def test_glyph_position_does_not_depend_on_neighbors(self):
+        font = main.load_font()
+        width = math.ceil(font.getlength("M"))
+        height = sum(font.getmetrics())
+        atlas = main.build_atlas(font, width, height)
+        alone = main.render_ascii(["."], atlas)
+        beside = main.render_ascii([".@"], atlas)
+        np.testing.assert_array_equal(alone[:, :width], beside[:, :width])
+        rows_with_ink = np.nonzero(alone.any(axis=(1, 2)))[0]
+        self.assertGreater(rows_with_ink.min(), height // 2)
+        self.assertEqual((alone.shape[0] % 2, alone.shape[1] % 2), (0, 0))
+
     def test_custom_colors_and_width_through_cli(self):
         output = self.directory / "custom.mp4"
         subprocess.run(
