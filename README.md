@@ -6,7 +6,7 @@ Convert a local, constant-frame-rate MP4 or MOV into an ASCII MP4, preserving th
 
 ```bash
 git clone https://github.com/mingeun-shin/asciiVids-public.git
-cd asciiVids
+cd asciiVids-public
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
