@@ -1,6 +1,6 @@
-# ASCII video MVP
+# ASCII video converter
 
-Convert a local, constant-frame-rate MP4 or MOV into an ASCII MP4, preserving the first audio track when present. The default style is white characters on black.
+This command-line tool converts an MP4 or MOV file into an MP4 made of ASCII characters. It keeps the first audio track if the source has one. The input must have a constant frame rate. By default, the characters are white on a black background.
 
 ## Set up
 
@@ -12,7 +12,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-On Windows, activate with `.venv\Scripts\activate` (Command Prompt) or `.venv\Scripts\Activate.ps1` (PowerShell).
+On Windows, activate the environment with `.venv\Scripts\activate` in Command Prompt or `.venv\Scripts\Activate.ps1` in PowerShell.
 
 ## Run
 
@@ -20,32 +20,45 @@ On Windows, activate with `.venv\Scripts\activate` (Command Prompt) or `.venv\Sc
 python main.py input.mov --output output.mp4 --width 120
 ```
 
-`--width` is the number of characters per row. The output defaults to `INPUT_ascii.mp4` next to the source. Existing output files are refused. The app looks for Menlo, DejaVu Sans Mono, or Consolas; pass `--font /path/to/monospace.ttf` if needed.
+`--width` sets the number of characters per row. The default is 120. Without `--output`, the converter writes `INPUT_ascii.mp4` next to the source. It refuses to overwrite an existing file.
 
-Customize the character grid and its two colors:
+The converter looks for the Menlo, DejaVu Sans Mono or Consolas font. If it can't find one, pass `--font /path/to/monospace.ttf`.
+
+## Change the style
+
+This command changes the width, the characters and both colors:
 
 ```bash
 python main.py input.mov --output output.mp4 --width 80 --chars ' .oO@' --invert --foreground '#00ff99' --background '#101820'
 ```
 
-Add `--color` to give each character the average color of the part of the source it covers. Brightness still picks the character, so dark areas stay dim. It works with `--background`, `--chars`, and `--invert`, but not with `--foreground`.
+- `--chars` takes at least two printable ASCII characters, ordered from darkest to brightest. The default is `" .:-=+*#%@"`.
+- `--invert` reverses the order, so bright areas get the sparse characters.
+- `--foreground` and `--background` take a color name or an RGB hex value.
+
+`--color` gives each character the average color of the part of the source it covers:
 
 ```bash
 python main.py input.mov --output output.mp4 --color
 ```
 
-`--chars` takes at least two printable ASCII characters, ordered from darkest to brightest. `--invert` reverses the brightness mapping. Foreground and background accept RGB color names or hex values. Defaults remain 120 columns, `" .:-=+*#%@"`, white text, and a black background.
+Brightness still picks the character, so dark areas stay dim. You can combine `--color` with `--background`, `--chars` and `--invert`. You can't combine it with `--foreground`.
 
-The converter checks frame timestamps and accepts constant-frame-rate sources. It uses a bundled FFmpeg binary to add the first audio track, if present; audio is copied when MP4 supports its codec and otherwise converted to AAC. MP4/MOV video decoding still depends on the codecs available to OpenCV on your machine.
+## How the conversion works
 
-Variable-frame-rate input is rejected because the current writer assigns every frame the same duration. See [benchmark instructions](benchmarks/README.md) to measure conversion speed locally.
-
-## Three ideas worth understanding
-
-1. **Brightness mapping:** grayscale gives one value from 0 (black) to 255 (white) per sampled cell. Scaling that value to `0..9` selects a character from `" .:-=+*#%@"`. Dense characters represent bright areas.
-2. **Aspect ratio:** letters are taller than they are wide. The row count includes `cell_width / cell_height` so the rendered picture keeps roughly the source's shape.
-3. **Timing:** each decoded frame becomes exactly one output frame, and the writer uses the input's reported FPS. For a constant-frame-rate input, the duration stays approximately the same.
+1. **Brightness picks the character.** The converter averages each cell of the source to a gray value from 0, which is black, to 255, which is white. It scales that value to a position in the character list. Brighter cells get denser characters.
+2. **The row count allows for tall characters.** A character cell is taller than it is wide. The converter multiplies the row count by the cell's width divided by its height, so the output keeps about the same shape as the source.
+3. **Frame timing stays the same.** The converter writes one output frame for each source frame, at the source's frame rate. The output lasts about as long as the input.
 
 ## How audio stays in sync
 
-The ASCII renderer makes a temporary silent video. FFmpeg then **muxes** that video with the source's first audio track: muxing means placing video and audio streams into one MP4 file. For a constant-frame-rate source, frame 0 is shown at time 0, frame 1 at 1/FPS, and so on, while the audio keeps its original timestamps. A variable-frame-rate source can have uneven gaps between frames, so assigning every frame the same gap can change the visual timing; that case is not supported yet.
+The converter first writes a temporary video with no sound. A bundled copy of FFmpeg then combines that video with the source's first audio track into one MP4. FFmpeg copies the audio if MP4 supports its codec. Otherwise it converts the audio to AAC.
+
+## Limits
+
+- The converter rejects input with a variable frame rate. It gives every output frame the same duration, which would shift the picture against the audio.
+- OpenCV decodes the video, so the formats you can open depend on the codecs OpenCV has on your machine.
+
+## Benchmark
+
+The [benchmark instructions](benchmarks/README.md) explain how to measure conversion speed on your machine.
