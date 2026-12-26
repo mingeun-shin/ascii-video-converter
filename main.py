@@ -1,0 +1,271 @@
+"""Convert a constant-frame-rate MP4 or MOV into an ASCII MP4."""
+
+import argparse
+import math
+import subprocess
+import uuid
+from pathlib import Path
+
+import cv2
+import ffmpeg_binaries
+import numpy as np
+from PIL import Image, ImageColor, ImageDraw, ImageFont
+
+
+ASCII_CHARS = " .:-=+*#%@"
+FONT_SIZE = 14
+FONT_CANDIDATES = (
+    "/System/Library/Fonts/Menlo.ttc",  # macOS
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",  # Linux
+    "C:/Windows/Fonts/consola.ttf",  # Windows
+)
+
+
+def load_font(font_path=None):
+    candidates = (font_path,) if font_path else FONT_CANDIDATES
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(str(candidate), FONT_SIZE)
+            except OSError:
+                pass
+    if font_path:
+        raise ValueError(f"Cannot load font: {font_path}")
+    raise RuntimeError("No monospace font found; pass --font /path/to/font.ttf")
+
+
+def calculate_grid_size(source_width, source_height, columns, cell_width, cell_height):
+    rows = max(1, round(columns * source_height / source_width * cell_width / cell_height))
+    return columns, rows
+
+
+def frame_to_ascii(frame, columns, rows, chars=ASCII_CHARS, invert=False):
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    interpolation = cv2.INTER_AREA if columns < gray.shape[1] or rows < gray.shape[0] else cv2.INTER_LINEAR
+    samples = cv2.resize(gray, (columns, rows), interpolation=interpolation)
+    # Use a wide integer so long custom character ramps do not overflow.
+    indices = samples.astype(np.uint64) * (len(chars) - 1) // 255
+    if invert:
+        indices = len(chars) - 1 - indices
+    characters = np.asarray(list(chars))
+    return ["".join(characters[row]) for row in indices]
+
+
+def render_ascii(lines, font, cell_width, cell_height, foreground="white", background="black"):
+    width = len(lines[0]) * cell_width
+    height = len(lines) * cell_height
+    # The MP4 encoder expects even dimensions. Padding uses the background color.
+    image = Image.new("RGB", (width + width % 2, height + height % 2), background)
+    draw = ImageDraw.Draw(image)
+    for row_number, line in enumerate(lines):
+        draw.text((0, row_number * cell_height), line, font=font, fill=foreground, anchor="lt")
+    return image
+
+
+def mux_audio(silent_path, source_path, output_path):
+    """Combine rendered video with the source's first audio track, if present."""
+    common = [
+        str(ffmpeg_binaries.FFMPEG_PATH),
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(silent_path),
+        "-i", str(source_path),
+        "-map", "0:v:0",
+        "-map", "1:a:0?",
+        "-c:v", "copy",
+        "-movflags", "+faststart",
+    ]
+    # Copying keeps AAC audio intact. If MP4 cannot hold the source codec,
+    # transcode that audio track to AAC instead.
+    for audio_options in (["-c:a", "copy"], ["-c:a", "aac", "-b:a", "192k"]):
+        result = subprocess.run(
+            [*common, *audio_options, str(output_path)],
+            capture_output=True, text=True,
+        )
+        if result.returncode == 0:
+            return
+    raise RuntimeError(f"FFmpeg could not add audio: {result.stderr.strip()[-1000:]}")
+
+
+def check_constant_frame_rate(input_path, fps):
+    """Reject uneven frame timestamps before a fixed-FPS writer changes playback speed."""
+    command = [
+        str(ffmpeg_binaries.FFPROBE_PATH),
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "frame=best_effort_timestamp_time",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(input_path),
+    ]
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    previous = None
+    expected_gap = 1 / fps
+    tolerance = max(0.002, expected_gap * 0.1)
+    try:
+        for line in process.stdout:
+            if not line.strip():
+                continue
+            try:
+                timestamp = float(line.strip())
+            except ValueError as exc:
+                raise RuntimeError("FFprobe returned an invalid frame timestamp") from exc
+            if previous is not None and abs(timestamp - previous - expected_gap) > tolerance:
+                raise ValueError(
+                    "Input has variable frame timing; this version cannot preserve its sync yet"
+                )
+            previous = timestamp
+        error = process.stderr.read()
+        if process.wait() != 0:
+            raise RuntimeError(f"FFprobe could not inspect frame timing: {error.strip()[-1000:]}")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+        process.stdout.close()
+        process.stderr.close()
+
+
+def convert_video(
+    input_path, output_path, columns, font_path=None,
+    chars=ASCII_CHARS, invert=False, foreground="white", background="black",
+):
+    input_path = Path(input_path).expanduser()
+    output_path = Path(output_path).expanduser()
+    if not input_path.is_file():
+        raise ValueError(f"Input file does not exist: {input_path}")
+    if input_path.suffix.lower() not in {".mp4", ".mov"}:
+        raise ValueError("Input must be an MP4 or MOV file")
+    if output_path.suffix.lower() != ".mp4":
+        raise ValueError("Output filename must end in .mp4")
+    if input_path.resolve() == output_path.resolve():
+        raise ValueError("Input and output paths must be different")
+    if output_path.exists():
+        raise ValueError(f"Output already exists: {output_path}")
+    if columns < 1:
+        raise ValueError("--width must be a positive integer")
+    if len(chars) < 2 or any(not 32 <= ord(char) <= 126 for char in chars):
+        raise ValueError("--chars must contain at least two printable ASCII characters")
+    colors = {}
+    for option, value in (("--foreground", foreground), ("--background", background)):
+        try:
+            color = ImageColor.getrgb(value)
+        except ValueError as exc:
+            raise ValueError(f"{option} must be an RGB color name or hex value") from exc
+        if len(color) != 3:
+            raise ValueError(f"{option} must be an RGB color name or hex value")
+        colors[option] = color
+
+    font = load_font(font_path)
+    cell_width = math.ceil(font.getlength("M"))
+    ascent, descent = font.getmetrics()
+    cell_height = ascent + descent
+    if cell_width < 1 or cell_height < 1:
+        raise RuntimeError("The chosen font has invalid character dimensions")
+
+    capture = cv2.VideoCapture(str(input_path))
+    if not capture.isOpened():
+        capture.release()
+        raise RuntimeError(
+            "Cannot open input video; it may be corrupt, contain no video, "
+            "or use an unsupported codec"
+        )
+
+    writer = None
+    temp_path = None
+    muxed_path = None
+    processed = 0
+    try:
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        source_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        source_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        reported_count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        total = round(reported_count) if math.isfinite(reported_count) and reported_count > 0 else None
+        if not math.isfinite(fps) or fps <= 0:
+            raise RuntimeError("Input video does not report a valid frame rate")
+        if source_width < 1 or source_height < 1:
+            raise RuntimeError("Input video does not report valid frame dimensions")
+        print("Checking frame timing...")
+        check_constant_frame_rate(input_path, fps)
+
+        _, rows = calculate_grid_size(source_width, source_height, columns, cell_width, cell_height)
+        output_width = columns * cell_width
+        output_height = rows * cell_height
+        output_size = (output_width + output_width % 2, output_height + output_height % 2)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.mp4")
+        writer = cv2.VideoWriter(
+            str(temp_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, output_size
+        )
+        if not writer.isOpened():
+            raise RuntimeError("Cannot create MP4 output with OpenCV's mp4v encoder")
+
+        print(f"Converting at {fps:.3f} fps, {columns} columns x {rows} rows")
+        report_every = max(1, round(fps))
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            lines = frame_to_ascii(frame, columns, rows, chars, invert)
+            image = render_ascii(
+                lines, font, cell_width, cell_height,
+                colors["--foreground"], colors["--background"],
+            )
+            output_frame = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+            writer.write(output_frame)
+            processed += 1
+            if processed % report_every == 0:
+                suffix = f"/{total}" if total is not None else ""
+                print(f"\rFrames: {processed}{suffix}", end="", flush=True)
+
+        if processed == 0:
+            raise RuntimeError("No frames could be decoded from the input video")
+        if total is not None and processed < total - 1:
+            raise RuntimeError(f"Video ended early: decoded {processed} of about {total} frames")
+        writer.release()
+        writer = None
+        if not temp_path.is_file() or temp_path.stat().st_size == 0:
+            raise RuntimeError("The encoder did not produce a video file")
+        muxed_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.muxed.mp4")
+        mux_audio(temp_path, input_path, muxed_path)
+        if not muxed_path.is_file() or muxed_path.stat().st_size == 0:
+            raise RuntimeError("FFmpeg did not produce a video file")
+        if output_path.exists():
+            raise ValueError(f"Output appeared during conversion: {output_path}")
+        muxed_path.rename(output_path)
+        muxed_path = None
+        print(f"\rDone: {processed} frames -> {output_path}")
+    finally:
+        capture.release()
+        if writer is not None:
+            writer.release()
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        if muxed_path is not None:
+            muxed_path.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, help="constant-frame-rate MP4 or MOV file")
+    parser.add_argument("--output", type=Path, help="destination MP4 (default: INPUT_ascii.mp4)")
+    parser.add_argument("--width", type=int, default=120, help="characters per row (default: 120)")
+    parser.add_argument("--font", type=Path, help="path to a monospace .ttf or .ttc font")
+    parser.add_argument("--chars", default=ASCII_CHARS, help="brightness characters, darkest to brightest")
+    parser.add_argument("--invert", action="store_true", help="map bright areas to sparse characters")
+    parser.add_argument("--foreground", default="white", help="ASCII text color (name or hex)")
+    parser.add_argument("--background", default="black", help="background color (name or hex)")
+    args = parser.parse_args()
+    output = args.output or args.input.with_name(f"{args.input.stem}_ascii.mp4")
+    try:
+        convert_video(
+            args.input, output, args.width, args.font,
+            chars=args.chars, invert=args.invert,
+            foreground=args.foreground, background=args.background,
+        )
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
