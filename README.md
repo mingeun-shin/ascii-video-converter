@@ -1,6 +1,6 @@
-# ASCII video converter
+# ASCII Video Converter
 
-[![tests](https://github.com/mingeun-shin/asciiVids-public/actions/workflows/tests.yml/badge.svg)](https://github.com/mingeun-shin/asciiVids-public/actions/workflows/tests.yml)
+[![tests](https://github.com/mingeun-shin/ascii-video-converter/actions/workflows/tests.yml/badge.svg)](https://github.com/mingeun-shin/ascii-video-converter/actions/workflows/tests.yml)
 
 This command-line tool converts an MP4 or MOV file into an H.264 MP4 made of ASCII characters. It keeps the first audio track if the source has one, and it accepts both constant and variable frame rates.
 
@@ -11,8 +11,8 @@ The source is on the left and the `--color` output is on the right. `python demo
 ## Set up
 
 ```bash
-git clone https://github.com/mingeun-shin/asciiVids-public.git
-cd asciiVids-public
+git clone https://github.com/mingeun-shin/ascii-video-converter.git
+cd ascii-video-converter
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -82,4 +82,4 @@ GitHub Actions runs the tests with Python 3.12 on Linux, macOS and Windows for e
 
 ## Benchmark
 
-The [benchmark instructions](benchmarks/README.md) explain how to measure conversion speed on your machine.
+The [benchmark instructions](benchmarks/README.md) explain how to measure conversion speed on your machine. The [performance record](PERFORMANCE.md) lists the measured speed and file size improvements.

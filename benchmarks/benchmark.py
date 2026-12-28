@@ -1,6 +1,6 @@
 """Generate synthetic CFR videos and time the current conversion pipeline.
 
-Run from the repository root with: python benchmarks/benchmark.py --output-dir /tmp/asciivids-benchmark
+Run from the repository root with: python benchmarks/benchmark.py --output-dir /tmp/ascii-video-converter-benchmark
 The output directory contains generated media and results.json; keep it outside Git.
 """
 
@@ -149,7 +149,7 @@ def main_cli():
         return
     if args.duration <= 0:
         parser.error("--duration must be positive")
-    directory = args.output_dir or Path(mkdtemp(prefix="asciivids-benchmark-"))
+    directory = args.output_dir or Path(mkdtemp(prefix="ascii-video-converter-benchmark-"))
     if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
         parser.error("--output-dir must be empty to avoid overwriting benchmark files")
     directory.mkdir(parents=True, exist_ok=True)

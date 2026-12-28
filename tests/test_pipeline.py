@@ -88,7 +88,7 @@ def tone_onsets(samples):
 class PipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temporary = tempfile.TemporaryDirectory(prefix="asciivids-tests-")
+        cls.temporary = tempfile.TemporaryDirectory(prefix="ascii-video-converter-tests-")
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.directory = Path(cls.temporary.name)
         silent = cls.silent = cls.directory / "silent.mp4"
