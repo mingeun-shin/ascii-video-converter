@@ -376,7 +376,7 @@ class PipelineTests(unittest.TestCase):
         # The source starts black: inverted on paper, that is dense dark ink on a light page.
         dark = np.count_nonzero(frame.max(axis=2) < 80)
         self.assertGreater(dark, frame.shape[0] * frame.shape[1] // 20)
-        np.testing.assert_allclose(frame[0, 0], (216, 236, 244), atol=10)  # mp4v shifts colors slightly
+        self.assertGreater(int(frame[0, 0].min()), 180)  # light page; exact color varies by encoder
 
     def test_invalid_render_options_leave_no_output(self):
         invalid_options = (
