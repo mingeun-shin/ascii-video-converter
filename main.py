@@ -14,6 +14,13 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 ASCII_CHARS = " .:-=+*#%@"
 FONT_SIZE = 14
+# name: (foreground, background, invert). Dark ink on light paper needs the order flipped.
+PALETTES = {
+    "classic": ("white", "black", False),
+    "green": ("#33ff66", "#001100", False),
+    "amber": ("#ffb000", "#140c00", False),
+    "paper": ("#222222", "#f4ecd8", True),
+}
 FONT_CANDIDATES = (
     "/System/Library/Fonts/Menlo.ttc",  # macOS
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",  # Linux
@@ -21,12 +28,12 @@ FONT_CANDIDATES = (
 )
 
 
-def load_font(font_path=None):
+def load_font(font_path=None, size=FONT_SIZE):
     candidates = (font_path,) if font_path else FONT_CANDIDATES
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             try:
-                return ImageFont.truetype(str(candidate), FONT_SIZE)
+                return ImageFont.truetype(str(candidate), size)
             except OSError:
                 pass
     if font_path:
@@ -46,8 +53,10 @@ def sample_cells(image, columns, rows):
     return cv2.resize(image, (columns, rows), interpolation=interpolation)
 
 
-def frame_to_ascii(frame, columns, rows, chars=ASCII_CHARS, invert=False):
+def frame_to_ascii(frame, columns, rows, chars=ASCII_CHARS, invert=False, contrast=1.0):
     samples = sample_cells(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), columns, rows)
+    if contrast != 1:
+        samples = np.clip((samples - 127.5) * contrast + 127.5, 0, 255).round()
     # Use a wide integer so long custom character ramps do not overflow.
     indices = samples.astype(np.uint64) * (len(chars) - 1) // 255
     if invert:
@@ -163,6 +172,7 @@ def check_constant_frame_rate(input_path, fps):
 def convert_video(
     input_path, output_path, columns, font_path=None,
     chars=ASCII_CHARS, invert=False, foreground="white", background="black", color=False,
+    font_size=FONT_SIZE, contrast=1.0,
 ):
     input_path = Path(input_path).expanduser()
     output_path = Path(output_path).expanduser()
@@ -180,6 +190,10 @@ def convert_video(
         raise ValueError("--width must be a positive integer")
     if len(chars) < 2 or any(not 32 <= ord(char) <= 126 for char in chars):
         raise ValueError("--chars must contain at least two printable ASCII characters")
+    if not 6 <= font_size <= 72:
+        raise ValueError("--font-size must be between 6 and 72")
+    if not (math.isfinite(contrast) and contrast > 0):
+        raise ValueError("--contrast must be a positive number")
     colors = {}
     for option, value in (("--foreground", foreground), ("--background", background)):
         try:
@@ -190,7 +204,7 @@ def convert_video(
             raise ValueError(f"{option} must be an RGB color name or hex value")
         colors[option] = rgb
 
-    font = load_font(font_path)
+    font = load_font(font_path, font_size)
     cell_width = math.ceil(font.getlength("M"))
     ascent, descent = font.getmetrics()
     cell_height = ascent + descent
@@ -241,7 +255,7 @@ def convert_video(
             ok, frame = capture.read()
             if not ok:
                 break
-            lines = frame_to_ascii(frame, columns, rows, chars, invert)
+            lines = frame_to_ascii(frame, columns, rows, chars, invert, contrast)
             output_frame = render_ascii(
                 lines, atlas, colors["--foreground"], colors["--background"],
                 sample_cells(frame, columns, rows) if color else None,
@@ -287,17 +301,22 @@ def main():
     parser.add_argument("--font", type=Path, help="path to a monospace .ttf or .ttc font")
     parser.add_argument("--chars", default=ASCII_CHARS, help="brightness characters, darkest to brightest")
     parser.add_argument("--invert", action="store_true", help="map bright areas to sparse characters")
+    parser.add_argument("--font-size", type=int, default=FONT_SIZE, help="glyph size; larger gives a higher-resolution output (default: 14)")
+    parser.add_argument("--contrast", type=float, default=1.0, help="above 1 spreads dark and bright apart (default: 1.0)")
+    parser.add_argument("--palette", choices=PALETTES, default="classic", help="preset text and background colors")
     text_color = parser.add_mutually_exclusive_group()
-    text_color.add_argument("--foreground", default="white", help="ASCII text color (name or hex)")
+    text_color.add_argument("--foreground", help="ASCII text color (name or hex); overrides --palette")
     text_color.add_argument("--color", action="store_true", help="color each character from the source video")
-    parser.add_argument("--background", default="black", help="background color (name or hex)")
+    parser.add_argument("--background", help="background color (name or hex); overrides --palette")
     args = parser.parse_args()
     output = args.output or args.input.with_name(f"{args.input.stem}_ascii.mp4")
+    foreground, background, flipped = PALETTES[args.palette]
     try:
         convert_video(
             args.input, output, args.width, args.font,
-            chars=args.chars, invert=args.invert,
-            foreground=args.foreground, background=args.background, color=args.color,
+            chars=args.chars, invert=args.invert != flipped,
+            foreground=args.foreground or foreground, background=args.background or background,
+            color=args.color, font_size=args.font_size, contrast=args.contrast,
         )
     except (ValueError, OSError, RuntimeError) as exc:
         parser.exit(1, f"Error: {exc}\n")

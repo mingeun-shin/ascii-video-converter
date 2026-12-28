@@ -36,6 +36,16 @@ python main.py input.mov --output output.mp4 --width 80 --chars ' .oO@' --invert
 - `--invert` reverses the order, so bright areas get the sparse characters.
 - `--foreground` and `--background` take a color name or an RGB hex value.
 
+Three more options:
+
+```bash
+python main.py input.mov --output output.mp4 --palette amber --font-size 20 --contrast 1.5
+```
+
+- `--palette` picks preset colors: `classic` (default), `green`, `amber` or `paper`. `paper` is dark ink on a light page, so it also reverses the character order. `--foreground` and `--background` override the preset.
+- `--font-size` (6 to 72, default 14) sets the glyph size. Larger sizes give a higher-resolution video with the same number of characters.
+- `--contrast` above 1 pushes dark and bright areas further apart, which helps flat footage. It changes which characters are picked, not the colors in `--color` mode.
+
 `--color` gives each character the average color of the part of the source it covers:
 
 ```bash

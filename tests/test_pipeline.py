@@ -353,6 +353,31 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(probe(output)["streams"][0]["nb_read_frames"], str(FPS * DURATION))
         run_ffmpeg("-i", output, "-f", "null", "-")
 
+    def test_contrast_spreads_midtones(self):
+        frame = np.array([[[90] * 3, [128] * 3, [170] * 3]], dtype=np.uint8)
+        self.assertEqual(main.frame_to_ascii(frame, 3, 1, " .@"), [" .."])
+        self.assertEqual(main.frame_to_ascii(frame, 3, 1, " .@", contrast=4), [" .@"])
+
+    def test_palette_and_font_size_through_cli(self):
+        output = self.directory / "paper.mp4"
+        subprocess.run(
+            [sys.executable, str(Path(main.__file__)), str(self.source), "--output", str(output),
+             "--width", "20", "--font-size", "28", "--palette", "paper"],
+            capture_output=True, text=True, check=True,
+        )
+        capture = cv2.VideoCapture(str(output))
+        try:
+            ok, frame = capture.read()
+        finally:
+            capture.release()
+        self.assertTrue(ok)
+        width = 20 * math.ceil(main.load_font(size=28).getlength("M"))
+        self.assertEqual(frame.shape[1], width + width % 2)
+        # The source starts black: inverted on paper, that is dense dark ink on a light page.
+        dark = np.count_nonzero(frame.max(axis=2) < 80)
+        self.assertGreater(dark, frame.shape[0] * frame.shape[1] // 20)
+        np.testing.assert_allclose(frame[0, 0], (216, 236, 244), atol=10)  # mp4v shifts colors slightly
+
     def test_invalid_render_options_leave_no_output(self):
         invalid_options = (
             {"columns": 0, "message": "--width"},
@@ -361,6 +386,9 @@ class PipelineTests(unittest.TestCase):
             {"chars": " .é", "message": "--chars"},
             {"foreground": "not-a-color", "message": "--foreground"},
             {"background": "#ffffffff", "message": "--background"},
+            {"font_size": 2, "message": "--font-size"},
+            {"contrast": 0, "message": "--contrast"},
+            {"contrast": float("nan"), "message": "--contrast"},
         )
         for index, options in enumerate(invalid_options):
             with self.subTest(options=options):
