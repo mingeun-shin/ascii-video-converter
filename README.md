@@ -20,7 +20,7 @@ On Windows, activate the environment with `.venv\Scripts\activate` in Command Pr
 python main.py input.mov --output output.mp4 --width 120
 ```
 
-`--width` sets the number of characters per row. The default is 120. Without `--output`, the converter writes `INPUT_ascii.mp4` next to the source. It refuses to overwrite an existing file.
+`--width` sets the number of characters per row. The default is 120. Without `--output`, the converter writes `INPUT_ascii.mp4` next to the source. It refuses to overwrite an existing file. While converting, it shows the percentage done, the speed and the time left, then a summary with the output's size.
 
 The converter looks for the Menlo, DejaVu Sans Mono or Consolas font. If it can't find one, pass `--font /path/to/monospace.ttf`.
 

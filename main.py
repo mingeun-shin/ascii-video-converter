@@ -3,6 +3,7 @@
 import argparse
 import math
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -105,6 +106,19 @@ def render_ascii(lines, atlas, foreground=(255, 255, 255), background=(0, 0, 0),
     return cv2.LUT(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR), table[None])
 
 
+def progress_line(done, total, elapsed):
+    speed = done / elapsed if elapsed > 0 else 0
+    if total is None:
+        return f"Frames: {done}  {speed:.0f} fps"
+    # The container's frame count can be slightly off, so never show more than 100%.
+    total = max(total, done)
+    remaining = round((total - done) / speed) if speed else 0
+    return (
+        f"Frames: {done}/{total} ({100 * done // total}%)  {speed:.0f} fps  "
+        f"{remaining // 60}:{remaining % 60:02d} left"
+    )
+
+
 def mux_audio(silent_path, source_path, output_path):
     """Combine rendered video with the source's first audio track, if present."""
     common = [
@@ -204,6 +218,7 @@ def convert_video(
             raise ValueError(f"{option} must be an RGB color name or hex value")
         colors[option] = rgb
 
+    started = time.monotonic()
     font = load_font(font_path, font_size)
     cell_width = math.ceil(font.getlength("M"))
     ascent, descent = font.getmetrics()
@@ -249,7 +264,7 @@ def convert_video(
             raise RuntimeError("Cannot create MP4 output with OpenCV's mp4v encoder")
 
         print(f"Converting at {fps:.3f} fps, {columns} columns x {rows} rows")
-        report_every = max(1, round(fps))
+        loop_started = reported = time.monotonic()
         atlas = build_atlas(font, cell_width, cell_height)
         while True:
             ok, frame = capture.read()
@@ -262,16 +277,20 @@ def convert_video(
             )
             writer.write(output_frame)
             processed += 1
-            if processed % report_every == 0:
-                suffix = f"/{total}" if total is not None else ""
-                print(f"\rFrames: {processed}{suffix}", end="", flush=True)
+            now = time.monotonic()
+            if now - reported >= 0.25:
+                reported = now
+                # Padding erases the end of a longer previous line.
+                print(f"\r{progress_line(processed, total, now - loop_started):<60}", end="", flush=True)
 
         if processed == 0:
             raise RuntimeError("No frames could be decoded from the input video")
         if total is not None and processed < total - 1:
             raise RuntimeError(f"Video ended early: decoded {processed} of about {total} frames")
+        print(f"\r{progress_line(processed, processed, time.monotonic() - loop_started):<60}")
         writer.release()
         writer = None
+        print("Adding audio...")
         if not temp_path.is_file() or temp_path.stat().st_size == 0:
             raise RuntimeError("The encoder did not produce a video file")
         muxed_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.muxed.mp4")
@@ -282,7 +301,13 @@ def convert_video(
             raise ValueError(f"Output appeared during conversion: {output_path}")
         muxed_path.rename(output_path)
         muxed_path = None
-        print(f"\rDone: {processed} frames -> {output_path}")
+        elapsed = time.monotonic() - started
+        print(
+            f"Done: {processed} frames in {elapsed:.1f}s "
+            f"({processed / fps / elapsed:.1f}x real time)\n"
+            f"Output: {output_path} ({output_size[0]}x{output_size[1]}, "
+            f"{output_path.stat().st_size / 1_000_000:.1f} MB)"
+        )
     finally:
         capture.release()
         if writer is not None:

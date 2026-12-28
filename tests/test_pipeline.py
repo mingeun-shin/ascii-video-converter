@@ -378,6 +378,21 @@ class PipelineTests(unittest.TestCase):
         self.assertGreater(dark, frame.shape[0] * frame.shape[1] // 20)
         self.assertGreater(int(frame[0, 0].min()), 180)  # light page; exact color varies by encoder
 
+    def test_progress_line(self):
+        self.assertEqual(main.progress_line(30, 120, 1.0), "Frames: 30/120 (25%)  30 fps  0:03 left")
+        self.assertEqual(main.progress_line(121, 120, 1.0), "Frames: 121/121 (100%)  121 fps  0:00 left")
+        self.assertEqual(main.progress_line(5, None, 0.0), "Frames: 5  0 fps")
+
+    def test_cli_reports_progress_and_summary(self):
+        output = self.directory / "summary.mp4"
+        completed = subprocess.run(
+            [sys.executable, str(Path(main.__file__)), str(self.source), "--output", str(output), "--width", "20"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("Frames: 60/60 (100%)", completed.stdout)
+        self.assertIn("Done: 60 frames in", completed.stdout)
+        self.assertIn(f"Output: {output} (", completed.stdout)
+
     def test_invalid_render_options_leave_no_output(self):
         invalid_options = (
             {"columns": 0, "message": "--width"},
