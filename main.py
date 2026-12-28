@@ -122,11 +122,13 @@ def progress_line(done, total, elapsed):
     )
 
 
-def mux_audio(silent_path, source_path, output_path):
+def mux_audio(silent_path, source_path, output_path, video_delay=0):
     """Combine rendered video with the source's first audio track, if present."""
     common = [
         str(ffmpeg_binaries.FFMPEG_PATH),
         "-hide_banner", "-loglevel", "error", "-y",
+        # Keeps the gap when the source's picture starts after its audio.
+        "-itsoffset", f"{video_delay:.6f}",
         "-i", str(silent_path),
         "-i", str(source_path),
         "-map", "0:v:0",
@@ -147,30 +149,36 @@ def mux_audio(silent_path, source_path, output_path):
 
 
 def read_frame_times(input_path):
-    """Return each frame's start time in seconds from the first, and when the last one ends."""
+    """Return frame start times from the first frame, the last one's end, and the video's delay.
+
+    The delay is how long after the start of the file (usually the audio) the picture begins.
+    """
     result = subprocess.run(
         [
             str(ffmpeg_binaries.FFPROBE_PATH), "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
+            "-show_entries",
+            "frame=best_effort_timestamp_time,duration_time,pkt_duration_time:format=start_time",
             "-of", "json", str(input_path),
         ],
         capture_output=True, text=True,
     )
     if result.returncode != 0:
         raise RuntimeError(f"FFprobe could not inspect frame timing: {result.stderr.strip()[-1000:]}")
-    frames = json.loads(result.stdout).get("frames", [])
+    data = json.loads(result.stdout)
+    frames = data.get("frames", [])
     if not frames:
         raise RuntimeError("No frames could be decoded from the input video")
     try:
         times = np.array([float(frame["best_effort_timestamp_time"]) for frame in frames])
     except (KeyError, ValueError) as exc:
         raise RuntimeError("FFprobe returned an invalid frame timestamp") from exc
+    delay = max(0.0, float(times[0]) - float(data.get("format", {}).get("start_time", times[0])))
     times -= times[0]
     # Older and newer FFprobe builds name the duration differently.
     last = frames[-1].get("duration_time") or frames[-1].get("pkt_duration_time")
     if last is None:
         last = np.median(np.diff(times)) if len(times) > 1 else 0
-    return times, float(times[-1]) + float(last)
+    return times, float(times[-1]) + float(last), delay
 
 
 def plan_timing(times, end, fps):
@@ -259,7 +267,7 @@ def convert_video(
         if source_width < 1 or source_height < 1:
             raise RuntimeError("Input video does not report valid frame dimensions")
         print("Checking frame timing...")
-        times, end = read_frame_times(input_path)
+        times, end, delay = read_frame_times(input_path)
         output_fps, repeats = plan_timing(times, end, fps)
         if repeats is not None:
             total = len(times)
@@ -316,7 +324,7 @@ def convert_video(
         if not temp_path.is_file() or temp_path.stat().st_size == 0:
             raise RuntimeError("The encoder did not produce a video file")
         muxed_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.muxed.mp4")
-        mux_audio(temp_path, input_path, muxed_path)
+        mux_audio(temp_path, input_path, muxed_path, delay)
         if not muxed_path.is_file() or muxed_path.stat().st_size == 0:
             raise RuntimeError("FFmpeg did not produce a video file")
         if output_path.exists():

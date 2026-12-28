@@ -271,6 +271,19 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(tone_onsets(decoded_audio(output)), list(MARKERS))
         run_ffmpeg("-i", output, "-f", "null", "-")
 
+    def test_picture_that_starts_after_the_audio_stays_late(self):
+        source = self.directory / "late.mp4"
+        output = self.directory / "late_ascii.mp4"
+        run_ffmpeg(
+            "-y", "-itsoffset", "0.5", "-i", self.source, "-i", self.source,
+            "-map", "0:v", "-map", "1:a", "-c", "copy", source,
+        )
+        main.convert_video(source, output, 40)
+
+        starts = {s["codec_type"]: float(s["start_time"]) for s in probe(output)["streams"]}
+        self.assertAlmostEqual(starts["video"] - starts["audio"], 0.5, delta=1 / FPS)
+        self.assertEqual(tone_onsets(decoded_audio(output)), list(MARKERS))
+
     def test_timing_plan(self):
         steady = np.arange(300) / 29.97
         self.assertEqual(main.plan_timing(steady, 300 / 29.97, 29.97), (29.97, None))
