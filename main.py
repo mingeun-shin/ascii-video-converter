@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import subprocess
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -120,6 +121,58 @@ def progress_line(done, total, elapsed):
         f"Frames: {done}/{total} ({100 * done // total}%)  {speed:.0f} fps  "
         f"{remaining // 60}:{remaining % 60:02d} left"
     )
+
+
+class FrameWriter:
+    """Encode BGR frames to a silent H.264 MP4 by piping them into FFmpeg."""
+
+    def __init__(self, path, fps, size):
+        # A file, not a pipe: an unread error pipe could fill up and stall FFmpeg.
+        self.log = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [
+                str(ffmpeg_binaries.FFMPEG_PATH), "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{size[0]}x{size[1]}",
+                "-framerate", str(fps), "-i", "pipe:0",
+                # yuv420p is the H.264 pixel format that browsers and phones can play.
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                # Tells players which color conversion was used, so HD players do not guess.
+                "-colorspace", "smpte170m",
+                str(path),
+            ],
+            stdin=subprocess.PIPE, stderr=self.log,
+        )
+
+    def write(self, frame):
+        try:
+            self.process.stdin.write(frame.tobytes())
+        except OSError:
+            self.close()
+            raise RuntimeError("FFmpeg stopped accepting frames") from None
+
+    def close(self):
+        """Finish the file, raising if FFmpeg reported a failure."""
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass  # FFmpeg already exited; its exit code and log say why.
+        code = self.process.wait()
+        self.log.seek(0)
+        error = self.log.read().decode(errors="replace").strip()[-1000:]
+        self.log.close()
+        if code != 0:
+            raise RuntimeError(f"FFmpeg could not encode the video: {error}")
+
+    def abort(self):
+        """Stop FFmpeg without finishing the file. Safe to call after close()."""
+        if self.process.poll() is None:
+            self.process.kill()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        self.process.wait()
+        self.log.close()
 
 
 def mux_audio(silent_path, source_path, output_path, video_delay=0):
@@ -279,11 +332,7 @@ def convert_video(
         output_size = (output_width + output_width % 2, output_height + output_height % 2)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.mp4")
-        writer = cv2.VideoWriter(
-            str(temp_path), cv2.VideoWriter_fourcc(*"mp4v"), output_fps, output_size
-        )
-        if not writer.isOpened():
-            raise RuntimeError("Cannot create MP4 output with OpenCV's mp4v encoder")
+        writer = FrameWriter(temp_path, output_fps, output_size)
 
         print(f"Converting at {output_fps:.3f} fps, {columns} columns x {rows} rows")
         loop_started = reported = time.monotonic()
@@ -318,7 +367,7 @@ def convert_video(
         if repeats is not None and processed > len(times) + 1:
             raise RuntimeError("Decoded frames do not match the input's timestamps")
         print(f"\r{progress_line(processed, processed, time.monotonic() - loop_started):<60}")
-        writer.release()
+        writer.close()
         writer = None
         print("Adding audio...")
         if not temp_path.is_file() or temp_path.stat().st_size == 0:
@@ -341,7 +390,7 @@ def convert_video(
     finally:
         capture.release()
         if writer is not None:
-            writer.release()
+            writer.abort()
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
         if muxed_path is not None:

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/mingeun-shin/asciiVids-public/actions/workflows/tests.yml/badge.svg)](https://github.com/mingeun-shin/asciiVids-public/actions/workflows/tests.yml)
 
-This command-line tool converts an MP4 or MOV file into an MP4 made of ASCII characters. It keeps the first audio track if the source has one, and it accepts both constant and variable frame rates.
+This command-line tool converts an MP4 or MOV file into an H.264 MP4 made of ASCII characters. It keeps the first audio track if the source has one, and it accepts both constant and variable frame rates.
 
 ![Three orbiting spheres on the left and their colored ASCII version on the right](demo/demo.gif)
 
@@ -65,7 +65,7 @@ Some options interact:
 
 ## How audio stays in sync
 
-The converter first writes a temporary video with no sound. A bundled copy of FFmpeg then combines that video with the source's first audio track. If the picture in the source starts after the audio, the output keeps that delay. FFmpeg copies the audio if MP4 supports its codec. Otherwise it converts the audio to AAC.
+A bundled copy of FFmpeg encodes the frames into a temporary H.264 video with no sound. It then combines that video with the source's first audio track. If the picture in the source starts after the audio, the output keeps that delay. FFmpeg copies the audio if MP4 supports its codec. Otherwise it converts the audio to AAC.
 
 ## Limits
 

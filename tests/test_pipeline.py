@@ -139,6 +139,7 @@ class PipelineTests(unittest.TestCase):
             output_streams["video"]["nb_read_frames"],
             source_streams["video"]["nb_read_frames"],
         )
+        self.assertEqual(output_streams["video"]["codec_name"], "h264")
         self.assertEqual(output_streams["audio"]["codec_name"], "aac")
         self.assertEqual(
             output_streams["audio"]["nb_read_frames"],
@@ -162,6 +163,14 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertEqual(list(self.directory.glob(".failed.*.mp4")), [])
         self.assertTrue(self.source.is_file())
+
+    def test_encoder_failure_is_reported(self):
+        output = self.directory / "missing-folder" / "out.mp4"
+        writer = main.FrameWriter(output, FPS, (64, 64))
+        self.addCleanup(writer.abort)
+        with self.assertRaisesRegex(RuntimeError, "FFmpeg"):
+            writer.write(np.zeros((64, 64, 3), np.uint8))
+            writer.close()
 
     def test_existing_output_is_preserved(self):
         output = self.directory / "existing.mp4"

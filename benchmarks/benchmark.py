@@ -63,7 +63,7 @@ def generate_source(path, size, fps, duration):
 def measure(input_path, output_path, columns, color=False):
     elapsed = {name: 0.0 for name in ("preflight", "decode", "ascii", "render", "encode", "mux")}
     original_capture = cv2.VideoCapture
-    original_writer = cv2.VideoWriter
+    original_writer = main.FrameWriter
     original_ascii = main.frame_to_ascii
     original_render = main.render_ascii
     original_preflight = main.read_frame_times
@@ -88,22 +88,16 @@ def measure(input_path, output_path, columns, color=False):
         def read(self):
             return timed("decode", self.inner.read)()
 
-    class Writer:
-        def __init__(self, *args, **kwargs):
-            self.inner = original_writer(*args, **kwargs)
-
-        def __getattr__(self, name):
-            return getattr(self.inner, name)
-
+    class Writer(original_writer):
         def write(self, frame):
-            return timed("encode", self.inner.write)(frame)
+            return timed("encode", super().write)(frame)
 
-        def release(self):
-            return timed("encode", self.inner.release)()
+        def close(self):
+            return timed("encode", super().close)()
 
     with (
         patch.object(cv2, "VideoCapture", Capture),
-        patch.object(cv2, "VideoWriter", Writer),
+        patch.object(main, "FrameWriter", Writer),
         patch.object(main, "frame_to_ascii", timed("ascii", original_ascii)),
         patch.object(main, "render_ascii", timed("render", original_render)),
         patch.object(main, "read_frame_times", timed("preflight", original_preflight)),
