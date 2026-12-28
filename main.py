@@ -1,6 +1,7 @@
-"""Convert a constant-frame-rate MP4 or MOV into an ASCII MP4."""
+"""Convert an MP4 or MOV into an ASCII MP4."""
 
 import argparse
+import json
 import math
 import subprocess
 import time
@@ -15,6 +16,8 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 ASCII_CHARS = " .:-=+*#%@"
 FONT_SIZE = 14
+# Variable-rate input is written at the first of these that keeps up with its frames.
+VFR_OUTPUT_RATES = (24, 25, 30, 50, 60)
 # name: (foreground, background, invert). Dark ink on light paper needs the order flipped.
 PALETTES = {
     "classic": ("white", "black", False),
@@ -143,44 +146,51 @@ def mux_audio(silent_path, source_path, output_path):
     raise RuntimeError(f"FFmpeg could not add audio: {result.stderr.strip()[-1000:]}")
 
 
-def check_constant_frame_rate(input_path, fps):
-    """Reject uneven frame timestamps before a fixed-FPS writer changes playback speed."""
-    command = [
-        str(ffmpeg_binaries.FFPROBE_PATH),
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "frame=best_effort_timestamp_time",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        str(input_path),
-    ]
-    process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+def read_frame_times(input_path):
+    """Return each frame's start time in seconds from the first, and when the last one ends."""
+    result = subprocess.run(
+        [
+            str(ffmpeg_binaries.FFPROBE_PATH), "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
+            "-of", "json", str(input_path),
+        ],
+        capture_output=True, text=True,
     )
-    previous = None
-    expected_gap = 1 / fps
-    tolerance = max(0.002, expected_gap * 0.1)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFprobe could not inspect frame timing: {result.stderr.strip()[-1000:]}")
+    frames = json.loads(result.stdout).get("frames", [])
+    if not frames:
+        raise RuntimeError("No frames could be decoded from the input video")
     try:
-        for line in process.stdout:
-            if not line.strip():
-                continue
-            try:
-                timestamp = float(line.strip())
-            except ValueError as exc:
-                raise RuntimeError("FFprobe returned an invalid frame timestamp") from exc
-            if previous is not None and abs(timestamp - previous - expected_gap) > tolerance:
-                raise ValueError(
-                    "Input has variable frame timing; this version cannot preserve its sync yet"
-                )
-            previous = timestamp
-        error = process.stderr.read()
-        if process.wait() != 0:
-            raise RuntimeError(f"FFprobe could not inspect frame timing: {error.strip()[-1000:]}")
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate()
-        process.stdout.close()
-        process.stderr.close()
+        times = np.array([float(frame["best_effort_timestamp_time"]) for frame in frames])
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError("FFprobe returned an invalid frame timestamp") from exc
+    times -= times[0]
+    # Older and newer FFprobe builds name the duration differently.
+    last = frames[-1].get("duration_time") or frames[-1].get("pkt_duration_time")
+    if last is None:
+        last = np.median(np.diff(times)) if len(times) > 1 else 0
+    return times, float(times[-1]) + float(last)
+
+
+def plan_timing(times, end, fps):
+    """Return the output frame rate and how many times to write each source frame.
+
+    Repeats is None for constant-rate input, which is copied frame for frame. Otherwise each
+    frame stays on screen for its original time, rounded to the nearest output frame.
+    """
+    # Compare against the start, not the previous frame, so small errors cannot add up.
+    drift = np.abs(times - np.arange(len(times)) / fps)
+    if drift.max() <= max(0.002, 0.5 / fps):
+        return fps, None
+    gaps = np.diff(times)
+    if (gaps < 0).any() or not (gaps > 0).any():
+        raise ValueError("Input frame timestamps are not in order")
+    # The 5th percentile ignores the odd pair of frames that arrive unusually close together.
+    needed = 1 / np.percentile(gaps[gaps > 0], 5)
+    output_fps = next((r for r in VFR_OUTPUT_RATES if r >= 0.95 * needed), VFR_OUTPUT_RATES[-1])
+    starts = np.round(np.append(times, end) * output_fps).astype(int)
+    return output_fps, np.diff(starts)
 
 
 def convert_video(
@@ -237,7 +247,7 @@ def convert_video(
     writer = None
     temp_path = None
     muxed_path = None
-    processed = 0
+    processed = written = 0
     try:
         fps = capture.get(cv2.CAP_PROP_FPS)
         source_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -249,7 +259,11 @@ def convert_video(
         if source_width < 1 or source_height < 1:
             raise RuntimeError("Input video does not report valid frame dimensions")
         print("Checking frame timing...")
-        check_constant_frame_rate(input_path, fps)
+        times, end = read_frame_times(input_path)
+        output_fps, repeats = plan_timing(times, end, fps)
+        if repeats is not None:
+            total = len(times)
+            print(f"Variable frame rate: writing at {output_fps} fps and keeping each frame's timing")
 
         _, rows = calculate_grid_size(source_width, source_height, columns, cell_width, cell_height)
         output_width = columns * cell_width
@@ -258,24 +272,30 @@ def convert_video(
         output_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.mp4")
         writer = cv2.VideoWriter(
-            str(temp_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, output_size
+            str(temp_path), cv2.VideoWriter_fourcc(*"mp4v"), output_fps, output_size
         )
         if not writer.isOpened():
             raise RuntimeError("Cannot create MP4 output with OpenCV's mp4v encoder")
 
-        print(f"Converting at {fps:.3f} fps, {columns} columns x {rows} rows")
+        print(f"Converting at {output_fps:.3f} fps, {columns} columns x {rows} rows")
         loop_started = reported = time.monotonic()
         atlas = build_atlas(font, cell_width, cell_height)
         while True:
             ok, frame = capture.read()
             if not ok:
                 break
-            lines = frame_to_ascii(frame, columns, rows, chars, invert, contrast)
-            output_frame = render_ascii(
-                lines, atlas, colors["--foreground"], colors["--background"],
-                sample_cells(frame, columns, rows) if color else None,
-            )
-            writer.write(output_frame)
+            copies = 1
+            if repeats is not None and processed < len(repeats):
+                copies = int(repeats[processed])
+            if copies:
+                lines = frame_to_ascii(frame, columns, rows, chars, invert, contrast)
+                output_frame = render_ascii(
+                    lines, atlas, colors["--foreground"], colors["--background"],
+                    sample_cells(frame, columns, rows) if color else None,
+                )
+                for _ in range(copies):
+                    writer.write(output_frame)
+                written += copies
             processed += 1
             now = time.monotonic()
             if now - reported >= 0.25:
@@ -287,6 +307,8 @@ def convert_video(
             raise RuntimeError("No frames could be decoded from the input video")
         if total is not None and processed < total - 1:
             raise RuntimeError(f"Video ended early: decoded {processed} of about {total} frames")
+        if repeats is not None and processed > len(times) + 1:
+            raise RuntimeError("Decoded frames do not match the input's timestamps")
         print(f"\r{progress_line(processed, processed, time.monotonic() - loop_started):<60}")
         writer.release()
         writer = None
@@ -304,7 +326,7 @@ def convert_video(
         elapsed = time.monotonic() - started
         print(
             f"Done: {processed} frames in {elapsed:.1f}s "
-            f"({processed / fps / elapsed:.1f}x real time)\n"
+            f"({written / output_fps / elapsed:.1f}x real time)\n"
             f"Output: {output_path} ({output_size[0]}x{output_size[1]}, "
             f"{output_path.stat().st_size / 1_000_000:.1f} MB)"
         )
@@ -320,7 +342,7 @@ def convert_video(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="constant-frame-rate MP4 or MOV file")
+    parser.add_argument("input", type=Path, help="MP4 or MOV file")
     parser.add_argument("--output", type=Path, help="destination MP4 (default: INPUT_ascii.mp4)")
     parser.add_argument("--width", type=int, default=120, help="characters per row (default: 120)")
     parser.add_argument("--font", type=Path, help="path to a monospace .ttf or .ttc font")

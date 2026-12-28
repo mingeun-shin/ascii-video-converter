@@ -252,18 +252,36 @@ class PipelineTests(unittest.TestCase):
                 )
                 run_ffmpeg("-i", output, "-f", "null", "-")
 
-    def test_variable_frame_rate_is_rejected_without_output(self):
+    def test_variable_frame_rate_keeps_timing(self):
         source = self.directory / "variable.mp4"
         output = self.directory / "variable_ascii.mp4"
+        # Drop frames unevenly but keep the survivors' timestamps. Both flashes stay.
+        kept = "lt(n\\,10)+between(n\\,15\\,39)*not(mod(n\\,3))+gte(n\\,40)"
         run_ffmpeg(
-            "-y", "-i", self.silent,
-            "-vf", "setpts=if(gte(N\\,15)\\,PTS+0.2/TB\\,PTS)",
-            "-fps_mode", "vfr", "-an", "-c:v", "mpeg4", source,
+            "-y", "-i", self.source, "-vf", f"select='{kept}'",
+            "-fps_mode", "vfr", "-c:v", "mpeg4", "-c:a", "copy", source,
         )
-        with self.assertRaisesRegex(ValueError, "variable frame timing"):
-            main.convert_video(source, output, 40)
-        self.assertFalse(output.exists())
-        self.assertEqual(list(self.directory.glob(".variable_ascii.*.mp4")), [])
+        self.assertLess(int(probe(source)["streams"][0]["nb_read_frames"]), FPS * DURATION)
+        main.convert_video(source, output, 40)
+
+        video = probe(output)["streams"][0]
+        self.assertEqual(video["avg_frame_rate"], f"{FPS}/1")
+        self.assertEqual(video["nb_read_frames"], str(FPS * DURATION))
+        self.assertEqual(flash_onsets(output)[1], list(MARKERS))
+        self.assertEqual(tone_onsets(decoded_audio(output)), list(MARKERS))
+        run_ffmpeg("-i", output, "-f", "null", "-")
+
+    def test_timing_plan(self):
+        steady = np.arange(300) / 29.97
+        self.assertEqual(main.plan_timing(steady, 300 / 29.97, 29.97), (29.97, None))
+        # Each gap is only slightly long, but the error adds up over the clip.
+        drifting = np.arange(300) / 28.5
+        self.assertEqual(main.plan_timing(drifting, 300 / 28.5, 30)[0], 30)
+        uneven = np.array([0, 0.1, 0.133, 0.167, 0.5])
+        fps, repeats = main.plan_timing(uneven, 0.6, 10)
+        self.assertEqual((fps, repeats.tolist()), (30, [3, 1, 1, 10, 3]))
+        with self.assertRaisesRegex(ValueError, "not in order"):
+            main.plan_timing(np.array([0, 0.5, 0.2]), 0.6, 30)
 
     def test_corrupt_mp4_is_rejected_without_output(self):
         source = self.directory / "corrupt.mp4"

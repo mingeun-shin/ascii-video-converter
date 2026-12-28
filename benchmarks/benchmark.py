@@ -66,7 +66,7 @@ def measure(input_path, output_path, columns, color=False):
     original_writer = cv2.VideoWriter
     original_ascii = main.frame_to_ascii
     original_render = main.render_ascii
-    original_preflight = main.check_constant_frame_rate
+    original_preflight = main.read_frame_times
     original_mux = main.mux_audio
 
     def timed(name, function):
@@ -106,7 +106,7 @@ def measure(input_path, output_path, columns, color=False):
         patch.object(cv2, "VideoWriter", Writer),
         patch.object(main, "frame_to_ascii", timed("ascii", original_ascii)),
         patch.object(main, "render_ascii", timed("render", original_render)),
-        patch.object(main, "check_constant_frame_rate", timed("preflight", original_preflight)),
+        patch.object(main, "read_frame_times", timed("preflight", original_preflight)),
         patch.object(main, "mux_audio", timed("mux", original_mux)),
     ):
         start = time.perf_counter()

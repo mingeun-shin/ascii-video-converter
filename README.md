@@ -1,6 +1,6 @@
 # ASCII video converter
 
-This command-line tool converts an MP4 or MOV file into an MP4 made of ASCII characters. It keeps the first audio track if the source has one. The input must have a constant frame rate. By default, the characters are white on a black background.
+This command-line tool converts an MP4 or MOV file into an MP4 made of ASCII characters. It keeps the first audio track if the source has one. Both constant and variable frame rates work. By default, the characters are white on a black background.
 
 ## Set up
 
@@ -58,7 +58,7 @@ Brightness still picks the character, so dark areas stay dim. You can combine `-
 
 1. **Brightness picks the character.** The converter averages each cell of the source to a gray value from 0, which is black, to 255, which is white. It scales that value to a position in the character list. Brighter cells get denser characters.
 2. **The row count allows for tall characters.** A character cell is taller than it is wide. The converter multiplies the row count by the cell's width divided by its height, so the output keeps about the same shape as the source.
-3. **Frame timing stays the same.** The converter writes one output frame for each source frame, at the source's frame rate. The output lasts about as long as the input.
+3. **Frame timing stays the same.** With a constant frame rate, the converter writes one output frame for each source frame, at the source's rate. Phones and screen recorders often use a variable rate, where some frames stay on screen longer than others. For those, the converter reads every frame's timestamp and writes at a steady 24, 25, 30, 50 or 60 fps, repeating each frame for as long as it was originally shown.
 
 ## How audio stays in sync
 
@@ -66,7 +66,7 @@ The converter first writes a temporary video with no sound. A bundled copy of FF
 
 ## Limits
 
-- The converter rejects input with a variable frame rate. It gives every output frame the same duration, which would shift the picture against the audio.
+- Variable-rate input becomes constant-rate output, so a frame change can move by up to half an output frame. Frames that arrive closer together than the output rate allows are dropped.
 - OpenCV decodes the video, so the formats you can open depend on the codecs OpenCV has on your machine.
 
 ## Benchmark
